@@ -1,3 +1,11 @@
+> **This project moved to [Plumrow](https://github.com/yshaish1/plumrow)**, a Claude Code plugin with this status line, compact task lines and a theme. This repo is archived and gets no more updates. The install command below still works, for older Claude Code versions.
+>
+> To switch, uninstall this one, then in Claude Code: `/plugin install plumrow --marketplace yshaish1/plumrow`
+>
+> ```sh
+> curl -fsSL https://raw.githubusercontent.com/yshaish1/glintline-statusline/main/install.sh | sh -s -- --uninstall
+> ```
+
 <div align="center">
 
 # ● glintline-statusline
