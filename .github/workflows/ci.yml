@@ -7,9 +7,12 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        python: ["3.9", "3.x"]
+        include:
+          - { os: ubuntu-24.04, python: "3.8" }  # oldest supported
+          - { os: ubuntu-latest, python: "3.x" }
+          - { os: macos-latest, python: "3.x" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
