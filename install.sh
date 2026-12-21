@@ -47,7 +47,7 @@ main() {
   chmod +x "$dir/statusline.py.new"
   mv "$dir/statusline.py.new" "$dir/statusline.py"
   settings
-  say "Installed. It appears in Claude Code after your next message."
+  say "Installed. Open Claude Code sessions show it within a few seconds."
   [ $theme = 0 ] || say "If the theme colors don't change, type /theme and pick Glintline."
 }
 

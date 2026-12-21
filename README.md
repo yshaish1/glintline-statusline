@@ -178,7 +178,7 @@ This puts back the status line and theme you had before, and keeps any other set
 <details>
 <summary><b>Nothing shows up.</b></summary>
 
-Send a message, or restart Claude Code. The status line also stays blank until you accept the trust prompt for the folder, and when `disableAllHooks` is `true` in your settings. To test the script itself:
+It should appear in open sessions within a few seconds. If it doesn't, restart Claude Code. A terminal app that starts Claude Code with its own `--settings` status line can also override it. The status line also stays blank until you accept the trust prompt for the folder, and when `disableAllHooks` is `true` in your settings. To test the script itself:
 
 ```sh
 echo '{}' | ~/.claude/glintline-statusline/statusline.py
