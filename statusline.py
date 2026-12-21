@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""glintline-statusline - a calm two-line status line for Claude Code.
+https://github.com/yshaish1/glintline-statusline - MIT License
+
+  ● ~/code/webapp on main ±2 ?1 ↑1
+  Opus 5.5 high · ctx ━━━━━━━━━━━━ 42% · 5h 23% (2h05m) · 7d 61% (3d4h) · mem 13/16G · $1.23
+
+Usage: statusline.py [--hide limits,mem,cost,glint]
+Claude Code sends the session as JSON on stdin: https://code.claude.com/docs/en/statusline
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import unicodedata
+
+NOW = time.time()
+WIDTH = max(20, int(os.environ.get("COLUMNS") or 120) - 4)
+CACHE_TTL = 5
+CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "glintline-statusline")
+HIDE = set(sys.argv[sys.argv.index("--hide") + 1].split(",")) if "--hide" in sys.argv[:-1] else set()
+
+
+def rgb(color):
+    return "38;2;" + ";".join(str(int(color[i:i + 2], 16)) for i in (1, 3, 5))
+
+
+DIM, GHOST, PURPLE, YELLOW, GREEN, ORANGE, RED, BLUE = map(rgb, (
+    "#8b8d98", "#5c5e6b", "#a78bfa", "#e5c07b", "#6fcf73", "#e8875a", "#e5604f", "#6aa9f4"))
+BOLD = "1;"
+SEP = " · "
+ANSI = re.compile(r"\033\[[0-9;]*m")
+
+
+def paint(text, color):
+    return f"\033[{color}m{text}\033[0m"
+
+
+def clean(text):
+    """Drop control characters from external text."""
+    return "".join(c for c in str(text) if unicodedata.category(c)[0] != "C")
+
+
+def width(text):
+    return sum(
+        0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+        for c in ANSI.sub("", text)
+    )
+
+
+def get(data, path, default=None):
+    for key in path.split("."):
+        data = data.get(key) if isinstance(data, dict) else None
+    return default if data is None else data
+
+
+def duration(seconds):
+    minutes = max(0, int(seconds)) // 60
+    days, hours, mins = minutes // 1440, minutes // 60 % 24, minutes % 60
+    if days:
+        return f"{days}d{hours}h"
+    return f"{hours}h{mins:02}m" if hours else f"{mins}m"
+
+
+def percent(pct):
+    return paint(f"{pct:.0f}%", level(pct))
+
+
+def level(pct):
+    return RED if pct >= 80 else YELLOW if pct >= 50 else GREEN
+
+
+def blend(a, b, t):
+    """Mix two #rrggbb colors."""
+    pairs = ((int(a[i:i + 2], 16), int(b[i:i + 2], 16)) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in pairs)
+
+
+def heat(pct):
+    """Smooth green > gold > orange > red."""
+    stops = ((0, "#6fcf73"), (35, "#6fcf73"), (60, "#e5c07b"), (78, "#e8875a"), (92, "#e5604f"), (101, "#e5604f"))
+    pct = min(100, max(0, pct))
+    for (lo, a), (hi, b) in zip(stops, stops[1:]):
+        if pct < hi:
+            return blend(a, b, (pct - lo) / (hi - lo))
+
+
+def bar(pct, cells=12):
+    """Thin gradient line with a soft glint passing over it."""
+    full = round(min(100, max(0, pct)) * cells / 100)
+    glint = -9 if "glint" in HIDE else int(NOW) * 3 % (cells + 6)
+    return "".join(
+        paint("━", rgb(blend(heat((i + 1) * 100 / cells), "#ffffff", max(0, .5 - .25 * abs(i - glint))))
+              if i < full else GHOST)
+        for i in range(cells))
+
+
+def status(d):
+    """Dot color: the fullest of the context window and the rate limits."""
+    keys = ("context_window", "rate_limits.five_hour", "rate_limits.seven_day")
+    return level(max(get(d, f"{key}.used_percentage", 0) for key in keys))
+
+
+def read_git(cwd):
+    info = dict(branch="", oid="", ahead=0, behind=0, changed=0, untracked=0)
+    try:
+        status = subprocess.run(
+            ["git", "--no-optional-locks", "-C", cwd, "status", "--porcelain=v2", "--branch"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=2,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return info
+    for line in status.splitlines():
+        parts = line.split()
+        if line.startswith("# branch.head"):
+            info["branch"] = parts[2]
+        elif line.startswith("# branch.oid"):
+            info["oid"] = parts[2][:7]
+        elif line.startswith("# branch.ab"):
+            info["ahead"], info["behind"] = int(parts[2]), -int(parts[3])
+        elif line.startswith("? "):
+            info["untracked"] += 1
+        elif not line.startswith("#"):
+            info["changed"] += 1
+    return info
+
+
+def read_memory_linux():
+    try:
+        with open("/proc/meminfo") as f:
+            kb = {line.split(":")[0]: int(line.split()[1]) for line in f}
+        total, free = kb["MemTotal"], kb["MemAvailable"]
+        return dict(used=(total - free) / 2**20, total=total / 2**20, swap=(kb["SwapTotal"] - kb["SwapFree"]) / 2**20,
+                    pressure=4 if free < total * .05 else 2 if free < total * .15 else 1)
+    except (OSError, KeyError, IndexError, ValueError):
+        return {}
+
+
+def read_memory():
+    """Used and total memory and swap in GB, and pressure: 1 normal, 2 warning, 4 critical."""
+    if sys.platform.startswith("linux"):
+        return read_memory_linux()
+    if sys.platform != "darwin":
+        return {}
+
+    def run(*command):
+        return subprocess.run(command, capture_output=True, text=True, timeout=2).stdout
+
+    try:
+        stat = run("vm_stat")
+        pages = {k: int(v) for k, v in re.findall(r'^"?([^":\n]+)"?:\s+(\d+)\.', stat, re.M)}
+        used = (pages["Anonymous pages"] - pages["Pages purgeable"] + pages["Pages wired down"]
+                + pages["Pages occupied by compressor"]) * int(re.search(r"page size of (\d+)", stat)[1])
+        total, pressure, swap = run(
+            "sysctl", "-n", "hw.memsize", "kern.memorystatus_vm_pressure_level", "vm.swapusage").splitlines()
+        return dict(used=used / 2**30, total=int(total) / 2**30, pressure=int(pressure),
+                    swap=float(re.search(r"used = ([\d.]+)M", swap)[1]) / 1024)
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        return {}
+
+
+def cached(name, read):
+    """Reuse a slow reading for CACHE_TTL seconds."""
+    path = os.path.join(CACHE_DIR, f"{name}.json")
+    try:
+        if NOW - os.path.getmtime(path) < CACHE_TTL:
+            with open(path) as f:
+                return json.load(f)
+    except (OSError, ValueError):
+        pass
+    info = read()
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(f"{path}.{os.getpid()}", "w") as f:
+            json.dump(info, f)
+        os.replace(f.name, path)
+    except OSError:
+        pass
+    return info
+
+
+def git_info(cwd):
+    key = hashlib.sha256(cwd.encode("utf-8", "replace")).hexdigest()[:16]
+    return cached(f"git-{key}", lambda: read_git(cwd))
+
+
+def project_line(d):
+    cwd = get(d, "workspace.current_dir") or get(d, "cwd") or os.getcwd()
+    home = os.path.expanduser("~")
+    path = clean("~" + cwd[len(home):] if cwd == home or cwd.startswith(home + "/") else cwd)
+    text = f"{paint('●', status(d))} {paint(path, BOLD + YELLOW)}"
+
+    g = git_info(cwd)
+    if g["branch"]:
+        branch = g["oid"] if g["branch"] == "(detached)" else clean(g["branch"])
+        text += f" {paint('on', DIM)} {paint(branch, BOLD + GREEN)}"
+        for mark, key, color in (("±", "changed", ORANGE), ("?", "untracked", DIM),
+                                 ("↑", "ahead", BLUE), ("↓", "behind", BLUE)):
+            if g[key]:
+                text += paint(f" {mark}{g[key]}", color)
+    yield text
+
+
+def session_line(d):
+    model = paint(clean(get(d, "model.display_name") or get(d, "model.id", "Claude")), BOLD + PURPLE)
+    if effort := get(d, "effort.level"):
+        model += " " + paint(clean(effort), DIM)
+    yield model
+
+    size = get(d, "context_window.context_window_size", 0)
+    used = get(d, "context_window.total_input_tokens", 0)
+    pct = get(d, "context_window.used_percentage")
+    if pct is None and used and size:
+        pct = used * 100 / size
+    if pct is not None:
+        yield f"{paint('ctx', DIM)} {bar(pct)} {percent(pct)}"
+
+    for label, key in () if "limits" in HIDE else (("5h", "five_hour"), ("7d", "seven_day")):
+        limit = get(d, f"rate_limits.{key}", {})
+        if (pct := limit.get("used_percentage")) is not None:
+            resets = limit.get("resets_at")
+            yield f"{paint(label, DIM)} {percent(pct)}" + (paint(f" ({duration(resets - NOW)})", GHOST) if resets else "")
+
+    if "mem" not in HIDE and (mem := cached("memory", read_memory)):
+        color = {1: GREEN, 2: YELLOW}.get(mem["pressure"], RED)
+        yield f"{paint('mem', DIM)} " + paint(f"{mem['used']:.0f}/{mem['total']:.0f}G", color) + (
+            paint(f" ({mem['swap']:.0f}G swap)", GHOST) if mem["swap"] >= 1 else "")
+
+    if "cost" not in HIDE and (cost := get(d, "cost.total_cost_usd")):
+        yield paint(f"${cost:.2f}", DIM)
+
+
+def fit(segment):
+    if width(segment) <= WIDTH:
+        return segment
+    out = ""
+    for char in ANSI.sub("", segment):
+        if width(out + char) >= WIDTH:
+            break
+        out += char
+    return out + "…"
+
+
+def render(segments):
+    line = ""
+    for segment in map(fit, segments):
+        if line and width(line) + len(SEP) + width(segment) > WIDTH:
+            print(line)
+            line = segment
+        else:
+            line += (paint(SEP, GHOST) if line else "") + segment
+    print(line)
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    data = json.loads(sys.stdin.buffer.read() or b"{}")
+    for line in (project_line, session_line):
+        try:
+            render(line(data))
+        except Exception as error:  # one unexpected field must not blank the whole status line
+            print(f"{line.__name__}: {error!r}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
