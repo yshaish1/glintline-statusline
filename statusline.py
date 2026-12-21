@@ -173,7 +173,7 @@ def cached(name, read):
         pass
     info = read()
     try:
-        os.makedirs(CACHE_DIR, exist_ok=True)
+        os.makedirs(CACHE_DIR, mode=0o700, exist_ok=True)
         with open(f"{path}.{os.getpid()}", "w") as f:
             json.dump(info, f)
         os.replace(f.name, path)

@@ -114,6 +114,15 @@ class Installer(Base):
         self.install(code=1)
         self.assertEqual(self.settings.read_text(), "{ nope")
 
+    def test_files_with_settings_are_private(self):
+        self.settings.write_text('{"env": {"KEY": "x"}, "statusLine": {"type": "command", "command": "mine.sh"}}')
+        self.settings.chmod(0o600)
+        self.install()
+        files = [*self.config.glob("settings.json*"), self.config / "glintline-statusline/previous.json"]
+        self.assertEqual(len(files), 3)
+        for file in files:
+            self.assertEqual(file.stat().st_mode & 0o077, 0, file)
+
     def test_symlinked_settings_stay_a_symlink(self):
         real = self.home / "dotfiles.json"
         real.write_text("{}")

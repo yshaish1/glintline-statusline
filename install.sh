@@ -66,6 +66,8 @@ settings() {
   ACTION=$action THEME=$theme CONFIG=$config python3 - <<'PY'
 import json, os, shlex, shutil, sys, time
 
+os.umask(0o077)  # settings can hold keys: new files are for this user only
+
 config = os.path.abspath(os.environ["CONFIG"])
 script = os.path.join(config, "glintline-statusline", "statusline.py")
 saved = os.path.join(config, "glintline-statusline", "previous.json")
