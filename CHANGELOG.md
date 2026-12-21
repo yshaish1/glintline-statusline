@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-21
 
 - Background tasks: a third line shows the title and running time of each background command and agent, only while they run. Hide it with `--hide tasks`.
 
