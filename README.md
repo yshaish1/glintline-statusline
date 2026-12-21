@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/yshaish1/glintline-statusline/main/
 - **Git without asking.** Branch, changed and untracked files, commits ahead and behind.
 - **One palette everywhere.** It comes with a Claude Code theme, so plan mode, auto mode and prompts match too.
 - **No Nerd Font, no Node, no dependencies.** One short Python file you can read in a few minutes.
-- **Private.** It makes no network requests. It reads what Claude Code hands it, `git status`, and your system's memory counters.
+- **Private.** It makes no network requests. It reads what Claude Code hands it, the session's transcript (to find background tasks), `git status`, and your system's memory counters.
 
 <div align="center">
 <img src="assets/levels.svg" alt="The status line at 12, 57, 74 and 93 percent context, shifting from green to gold to red" width="860">
@@ -110,6 +110,7 @@ Save [`statusline.py`](statusline.py) anywhere, make it executable, and add this
 ```
 ● ~/code/webapp on main ±2 ?1 ↑1 ↓3
 Opus 5.5 high · ctx ━━━━━━━━━━━━ 42% · 5h 23% (2h05m) · 7d 61% (3d4h) · mem 13/16G (2G swap) · $1.23
+◌ Run the test suite 1m · Check the docs 40s
 ```
 
 | Part | Color | Means |
@@ -126,6 +127,7 @@ Opus 5.5 high · ctx ━━━━━━━━━━━━ 42% · 5h 23% (2h05m) 
 | `mem 13/16G` | green / gold / red | memory in use, colored by memory pressure |
 | `(2G swap)` | grey | swap in use, from 1 GB |
 | `$1.23` | grey | Claude Code's cost estimate for this session |
+| `◌ Run the test suite 1m` | blue, grey | background commands and agents: title and running time, only while they run |
 
 Percentages turn gold at 50% and red at 80%. Anything Claude Code doesn't report is left out: limits, for example, only exist on Claude subscriptions, and only after the first reply. In a narrow terminal, the second line wraps between parts.
 
@@ -162,6 +164,7 @@ Options go on the `command` in `~/.claude/settings.json`:
 | `mem` | memory and swap |
 | `cost` | the session cost |
 | `glint` | the light moving along the context bar |
+| `tasks` | the background tasks line |
 
 `refreshInterval` is how often it redraws while idle, in seconds. `1` keeps the glint moving. If you hide the glint, `5` or more is plenty.
 
@@ -195,6 +198,14 @@ Type `/theme` and pick **Glintline**. If it isn't listed, restart Claude Code on
 <summary><b>Does it slow anything down or use tokens?</b></summary>
 
 It uses no tokens: it runs on your computer, outside the conversation. Each redraw is one short Python run, and git and memory are read at most every 5 seconds. On a busy or older machine, hide the glint and raise `refreshInterval`.
+</details>
+
+<details>
+<summary><b>Where do the background task titles come from?</b></summary>
+
+They're the short descriptions Claude writes when it starts a command or an agent. If there is none, you see the command itself. Up to 3 tasks are shown, then `+2 more`.
+
+Claude Code doesn't send tasks to the status line, so they're read from the session's transcript. A task you stop yourself in `/tasks` leaves no mark there, so its title can stay until you resume or start a session. Monitors and workflows aren't shown.
 </details>
 
 <details>

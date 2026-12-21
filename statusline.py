@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""glintline-statusline - a calm two-line status line for Claude Code.
+"""glintline-statusline - a calm status line for Claude Code.
 https://github.com/yshaish1/glintline-statusline - MIT License
 
   ● ~/code/webapp on main ±2 ?1 ↑1
   Opus 5.5 high · ctx ━━━━━━━━━━━━ 42% · 5h 23% (2h05m) · 7d 61% (3d4h) · mem 13/16G · $1.23
+  ◌ Run the test suite 1m · Check the docs 40s       (only while background tasks run)
 
-Usage: statusline.py [--hide limits,mem,cost,glint]
+Usage: statusline.py [--hide limits,mem,cost,glint,tasks]
 Claude Code sends the session as JSON on stdin: https://code.claude.com/docs/en/statusline
 """
 import hashlib
@@ -16,10 +17,13 @@ import subprocess
 import sys
 import time
 import unicodedata
+from datetime import datetime
 
 NOW = time.time()
 WIDTH = max(20, int(os.environ.get("COLUMNS") or 120) - 4)
 CACHE_TTL = 5
+FIRST_READ = 64 * 2**20  # how much of a long transcript to look back through
+MAX_TASKS = 3
 CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "glintline-statusline")
 HIDE = set(sys.argv[sys.argv.index("--hide") + 1].split(",")) if "--hide" in sys.argv[:-1] else set()
 
@@ -172,6 +176,11 @@ def cached(name, read):
     except (OSError, ValueError):
         pass
     info = read()
+    save(path, info)
+    return info
+
+
+def save(path, info):
     try:
         os.makedirs(CACHE_DIR, mode=0o700, exist_ok=True)
         with open(f"{path}.{os.getpid()}", "w") as f:
@@ -179,12 +188,72 @@ def cached(name, read):
         os.replace(f.name, path)
     except OSError:
         pass
-    return info
 
 
 def git_info(cwd):
     key = hashlib.sha256(cwd.encode("utf-8", "replace")).hexdigest()[:16]
     return cached(f"git-{key}", lambda: read_git(cwd))
+
+
+def follow_tasks(line, calls, tasks):
+    """Update the running tasks from one transcript line. calls: titles of recent commands, by tool call."""
+    if not any(mark in line for mark in (
+            b'"name":"Bash"', b'"backgroundTaskId"', b'"async_launched"', b'"task_type"', b"<task-notification>")):
+        return
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return
+    content, result = get(d, "message.content"), get(d, "toolUseResult")
+    blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+    if get(d, "type") == "assistant":
+        for block in blocks:
+            if block.get("name") == "Bash":
+                calls[block["id"]] = (get(block, "input.description") or get(block, "input.command", ""))[:200]
+        for old in list(calls)[:-50]:
+            del calls[old]
+    elif get(d, "type") == "queue-operation":
+        text = get(d, "content", "")
+        if text.startswith("<task-notification>") and "<status>" in text:  # no status: an update, still running
+            for task in re.findall(r"<task-id>(.*?)</task-id>", text):
+                tasks.pop(task, None)
+    elif isinstance(result, dict):
+        if "task_type" in result:  # stopped by Claude
+            tasks.pop(result.get("task_id"), None)
+        task, title = result.get("backgroundTaskId"), ""
+        if task:
+            title = next((calls[b["tool_use_id"]] for b in blocks if b.get("tool_use_id") in calls), "")
+        elif result.get("status") == "async_launched":
+            task, title = result.get("agentId"), result.get("description")
+        if task:
+            start = datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+            tasks[task] = [title or "background task", start]
+
+
+def running_tasks(transcript):
+    """[title, start] of each background task. Reads only what was added to the transcript since last time."""
+    path = os.path.join(CACHE_DIR, f"tasks-{hashlib.sha256(transcript.encode('utf-8', 'replace')).hexdigest()[:16]}.json")
+    try:
+        size = os.path.getsize(transcript)
+    except OSError:
+        return []
+    try:
+        with open(path) as f:
+            pos, calls, tasks = json.load(f)
+    except (OSError, ValueError):
+        pos = size + 1
+    if pos > size:  # first time, or the transcript was replaced
+        pos, calls, tasks = max(0, size - FIRST_READ), {}, {}
+    if pos < size:
+        with open(transcript, "rb") as f:
+            f.seek(pos)
+            for line in f:
+                if not line.endswith(b"\n"):  # still being written
+                    break
+                pos += len(line)
+                follow_tasks(line, calls, tasks)
+        save(path, [pos, calls, tasks])
+    return list(tasks.values())
 
 
 def project_line(d):
@@ -233,6 +302,18 @@ def session_line(d):
         yield paint(f"${cost:.2f}", DIM)
 
 
+def tasks_line(d):
+    tasks = [] if "tasks" in HIDE else running_tasks(get(d, "transcript_path", ""))
+    for i, (title, start) in enumerate(tasks[:MAX_TASKS]):
+        title = clean(" ".join(title.split()))
+        title = title[:39] + "…" if len(title) > 40 else title
+        age = NOW - start
+        yield (paint("◌ ", PURPLE) if i == 0 else "") + paint(title, BLUE) + " " + paint(
+            duration(age) if age >= 60 else f"{max(0, int(age))}s", GHOST)
+    if len(tasks) > MAX_TASKS:
+        yield paint(f"+{len(tasks) - MAX_TASKS} more", DIM)
+
+
 def fit(segment):
     if width(segment) <= WIDTH:
         return segment
@@ -258,9 +339,10 @@ def render(segments):
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     data = json.loads(sys.stdin.buffer.read() or b"{}")
-    for line in (project_line, session_line):
+    for line in (project_line, session_line, tasks_line):
         try:
-            render(line(data))
+            if segments := list(line(data)):
+                render(segments)
         except Exception as error:  # one unexpected field must not blank the whole status line
             print(f"{line.__name__}: {error!r}", file=sys.stderr)
 
